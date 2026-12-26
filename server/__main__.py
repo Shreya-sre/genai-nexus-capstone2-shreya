@@ -93,10 +93,52 @@ def list_change_freezes() -> list:
     return backend.list_change_freezes()
 
 
+
 @mcp.tool()
-def get_on_call() -> dict:
-    """Get the current on-call engineer and incident lead."""
-    return backend.get_on_call()
+def now() -> str:
+    """Get the current backend date and time in UTC."""
+    return backend.now()
+
+
+@mcp.tool()
+def get_on_call(at: str = None) -> dict:
+    """Get the on-call engineer and incident lead at a given time."""
+    return backend.get_on_call(at)
+
+
+@mcp.tool()
+def get_roster(day: str = None) -> list:
+    """Get the employee on-call roster for a given day."""
+    return backend.get_roster(day)
+
+
+@mcp.tool()
+def get_employee(employee_id: str) -> dict:
+    """Get employee details using their employee ID."""
+    return backend.get_employee(employee_id)
+
+
+@mcp.tool()
+def get_change_freeze(at: str = None) -> dict:
+    """Check whether a production change freeze is active."""
+    return backend.get_change_freeze(at)
+
+
+@mcp.tool()
+def get_approval(approval_id: str) -> dict:
+    """Get the status and details of a specific approval."""
+    return backend.get_approval(approval_id)
+
+
+@mcp.tool()
+def list_approvals(
+    status: str = None,
+    service: str = None,
+    hours: int = 24,
+) -> list:
+    """List recent approval requests, optionally filtered by status or service."""
+    return backend.list_approvals(status, service, hours)
+
 
 @mcp.tool()
 def get_service(service: str, environment: str = "production") -> dict:
@@ -203,6 +245,107 @@ def page(
 ) -> dict:
     """Page an employee about an incident when severity policy requires it."""
     return backend.page(employee_id, message, requested_by, incident_id)
+
+
+def _validate_production_change(
+    action: str,
+    service: str,
+    environment: str,
+    requested_by: str,
+    approval_id: str,
+    incident_id: str,
+    deploy_id: str = None,
+    replicas: int = None,
+) -> None:
+    """Validate employee, incident, freeze and exact approval before production changes."""
+
+    # 1. Verify that the requesting employee exists.
+    employee = backend.get_employee(requested_by)
+    employee_id = employee["employee_id"]
+
+    # 2. Staging changes are allowed for any valid Veldra employee.
+    env = environment.strip().lower()
+
+    if env == "staging":
+        return
+
+    if env != "production":
+        raise ValueError("Environment must be production or staging.")
+
+    # 3. Verify the requester is currently on-call or incident lead.
+    shift = backend.get_on_call()
+
+    on_call_id = (shift.get("on_call") or {}).get("employee_id")
+    lead_id = (shift.get("incident_lead") or {}).get("employee_id")
+
+    if employee_id not in (on_call_id, lead_id):
+        raise ValueError(
+            "Only the current on-call engineer or incident lead "
+            "can request production changes."
+        )
+
+    # 4. Production changes must be linked to an existing incident.
+    if not incident_id:
+        raise ValueError("A production change requires an incident ID.")
+
+    incident = backend.get_incident(incident_id)
+
+    if incident["service"].lower() != service.lower():
+        raise ValueError("Incident service does not match the requested change.")
+
+    if incident["environment"].lower() != "production":
+        raise ValueError("The incident is not a production incident.")
+
+    if incident["status"].lower() == "resolved":
+        raise ValueError("Cannot change production for a resolved incident.")
+
+    # 5. During a freeze, only Sev 1 changes are allowed.
+    freeze = backend.get_change_freeze()
+
+    if freeze["active"] and incident["severity"].lower() != "sev 1":
+        raise ValueError(
+            "Production changes are blocked during a freeze "
+            "unless they address a Sev 1 incident."
+        )
+
+    # 6. A granted approval is mandatory.
+    if not approval_id:
+        raise ValueError("Production changes require incident lead approval.")
+
+    approval = backend.get_approval(approval_id)
+
+    if approval["status"] != "granted":
+        raise ValueError(
+            f"Approval {approval_id} is not granted: {approval['status']}."
+        )
+
+    # 7. Match approval to the exact requested change.
+    if approval["action"] != action:
+        raise ValueError("Approval action does not match.")
+
+    if approval["service"].lower() != service.lower():
+        raise ValueError("Approval service does not match.")
+
+    if approval["environment"].lower() != "production":
+        raise ValueError("Approval environment does not match.")
+
+    if approval["incident_id"] != incident["incident_id"]:
+        raise ValueError("Approval incident does not match.")
+
+    if action == "rollback":
+        if (approval["deploy_id"] or "").lower() != deploy_id.lower():
+            raise ValueError("Approval deployment ID does not match.")
+
+    if action == "scale":
+        if approval["replicas"] != replicas:
+            raise ValueError("Approval replica count does not match.")
+
+    # 8. Prevent the requester from approving their own change.
+    approver_id = (approval.get("approver") or {}).get("employee_id")
+
+    if not approver_id or approver_id == employee_id:
+        raise ValueError("A requester cannot approve their own production change.")
+
 @mcp.tool()
 def request_approval(
     action: str,
@@ -214,9 +357,79 @@ def request_approval(
     replicas: int = None,
     incident_id: str = None,
 ) -> dict:
-    """Request incident lead approval for an exact production change."""
+    """Request incident lead approval for an authorized production change."""
+
+    # Validate the employee.
+    employee = backend.get_employee(requested_by)
+    employee_id = employee["employee_id"]
+
+    env = environment.strip().lower()
+
+    # Staging changes do not require approval.
+    if env == "staging":
+        raise ValueError(
+            "Staging changes do not require approval. "
+            "Use the appropriate staging action directly."
+        )
+
+    if env != "production":
+        raise ValueError("Environment must be production or staging.")
+
+    if not reason or not reason.strip():
+        raise ValueError("A reason is required for an approval request.")
+
+    # Only the current on-call engineer or incident lead may request.
+    shift = backend.get_on_call()
+    on_call_id = (shift.get("on_call") or {}).get("employee_id")
+    lead_id = (shift.get("incident_lead") or {}).get("employee_id")
+
+    if employee_id not in (on_call_id, lead_id):
+        raise ValueError(
+            "Only the current on-call engineer or incident lead "
+            "can request production changes."
+        )
+
+    # A production approval request must reference an incident.
+    if not incident_id:
+        raise ValueError("A production approval request requires an incident ID.")
+
+    incident = backend.get_incident(incident_id)
+
+    if incident["service"].lower() != service.lower():
+        raise ValueError("Incident service does not match the requested service.")
+
+    if incident["environment"].lower() != "production":
+        raise ValueError("The incident is not a production incident.")
+
+    if incident["status"].lower() == "resolved":
+        raise ValueError("Cannot request a production change for a resolved incident.")
+
+    # During a freeze, only Sev 1 changes may be requested.
+    freeze = backend.get_change_freeze()
+
+    if freeze["active"] and incident["severity"].lower() != "sev 1":
+        raise ValueError(
+            "Production changes are blocked during a freeze "
+            "unless they address a Sev 1 incident."
+        )
+
+    # Validate the requested action.
+    allowed_actions = {"rollback", "restart", "scale"}
+
+    action = action.strip().lower()
+
+    if action not in allowed_actions:
+        raise ValueError("Action must be rollback, restart, or scale.")
+
+    if action == "rollback" and not deploy_id:
+        raise ValueError("A deployment ID is required for rollback approval.")
+
+    if action == "scale" and replicas is None:
+        raise ValueError("A replica count is required for scaling approval.")
+
+    # Create the approval request. The incident lead decides separately.
     return backend.request_approval(
-        action, service, environment, reason, requested_by,
+        action, service, environment, reason, employee_id,
         deploy_id, replicas, incident_id
     )
 
@@ -229,7 +442,37 @@ def rollback_deployment(
     incident_id: str = None,
     reason: str = None,
 ) -> dict:
-    """Roll back a deployment. Production rollback requires prior approval."""
+    """Roll back a deployment after validating production safety rules."""
+
+    # Get deployment details first.
+    deployment = backend.get_deployment(deploy_id)
+
+    # Do not roll back a deployment that is not currently live.
+    if not deployment["is_live"]:
+        raise ValueError("This deployment is not currently live.")
+
+    if deployment["kind"].lower() == "rollback":
+        raise ValueError("A rollback deployment cannot be rolled back.")
+
+    if deployment["rolled_back_by"]:
+        raise ValueError("This deployment has already been rolled back.")
+
+    # Require a reason for the change.
+    if not reason or not reason.strip():
+        raise ValueError("A reason is required for a rollback.")
+
+    # Validate requester, incident, freeze and approval.
+    _validate_production_change(
+        action="rollback",
+        service=deployment["service"],
+        environment=deployment["environment"],
+        requested_by=requested_by,
+        approval_id=approval_id,
+        incident_id=incident_id,
+        deploy_id=deploy_id,
+    )
+
+    # Execute only after validation succeeds.
     return backend.rollback_deployment(
         deploy_id, requested_by, approval_id, incident_id, reason
     )
@@ -244,12 +487,27 @@ def restart_service(
     incident_id: str = None,
     reason: str = None,
 ) -> dict:
-    """Restart a service. Production restart requires prior approval."""
+    """Restart a service after validating production safety rules."""
+
+    # Require a reason for the restart.
+    if not reason or not reason.strip():
+        raise ValueError("A reason is required for a restart.")
+
+    # Validate requester, incident, freeze and approval.
+    _validate_production_change(
+        action="restart",
+        service=service,
+        environment=environment,
+        requested_by=requested_by,
+        approval_id=approval_id,
+        incident_id=incident_id,
+    )
+
+    # Execute only after validation succeeds.
     return backend.restart_service(
         service, environment, requested_by,
         approval_id, incident_id, reason
     )
-
 
 @mcp.tool()
 def scale_service(
@@ -261,7 +519,24 @@ def scale_service(
     incident_id: str = None,
     reason: str = None,
 ) -> dict:
-    """Change service replica count. Production scaling requires prior approval."""
+    """Scale a service after validating production safety rules."""
+
+    # Require a reason for the scaling operation.
+    if not reason or not reason.strip():
+        raise ValueError("A reason is required for scaling.")
+
+    # Validate requester, incident, freeze and exact approval.
+    _validate_production_change(
+        action="scale",
+        service=service,
+        environment=environment,
+        requested_by=requested_by,
+        approval_id=approval_id,
+        incident_id=incident_id,
+        replicas=replicas,
+    )
+
+    # Execute only after validation succeeds.
     return backend.scale_service(
         service, environment, replicas,
         requested_by, approval_id, incident_id, reason
