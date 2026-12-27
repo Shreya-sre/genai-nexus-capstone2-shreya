@@ -1,4 +1,3 @@
-@'
 # Python virtual environment
 .venv/
 __pycache__/
@@ -7,10 +6,12 @@ __pycache__/
 # Environment variables and API keys
 .env
 
-# Veldra operational data
-data/
+# Generated operational data only
+data/work/
+data/__pycache__/
 
 # Agent traces and logs
 traces/
 *.log
-'@ | Set-Content .gitignore
+
+data/veldra_ops_pack.zip
