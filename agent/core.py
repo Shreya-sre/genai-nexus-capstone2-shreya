@@ -517,6 +517,12 @@ async def _respond_async(session_id, user, message):
 
     history.append(user_content)
     _trim_history(history)
+    _write_trace({
+    "event": "user_message",
+    "session_id": session_id,
+    "user": user,
+    "message": message[:2000],
+    })
 
     server_params = StdioServerParameters(
         command=sys.executable,
@@ -593,13 +599,22 @@ async def _respond_async(session_id, user, message):
 
                 # Gemini has completed its investigation.
                 if not function_calls:
-                    history.append(model_content)
-                    _trim_history(history)
+                   history.append(model_content)
+                   _trim_history(history)
 
-                    return (
-                        response.text
-                        or "No response was generated."
+                   assistant_text = (
+                       response.text
+                       or "No response was generated."
                     )
+
+                   _write_trace({
+                       "event": "assistant_response",
+                       "session_id": session_id,
+                       "user": user,
+                       "response": assistant_text[:4000],
+                    })
+
+                   return assistant_text
 
                 history.append(model_content)
 

@@ -1,8 +1,9 @@
-
+﻿
 import sys
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 # Locate the project root and Veldra backend.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -93,19 +94,19 @@ operational data.
 # READ-ONLY TOOLS
 # ============================================================
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def list_services() -> list:
     """List all Veldra services and their current operational details."""
     return backend.list_services()
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def list_incidents() -> list:
     """List existing Veldra incidents and their current statuses."""
     return backend.list_incidents()
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def list_alerts(
     status: str = "firing",
     service: str | None = None,
@@ -121,55 +122,55 @@ def list_alerts(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def list_deployments() -> list:
     """List recent deployments across Veldra services."""
     return backend.list_deployments()
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def list_change_freezes() -> list:
     """List scheduled production change freezes."""
     return backend.list_change_freezes()
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def now() -> str:
     """Get the current backend date and time in UTC."""
     return backend.now()
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_on_call(at: str = None) -> dict:
     """Get the on-call engineer and incident lead at a given time."""
     return backend.get_on_call(at)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_roster(day: str = None) -> list:
     """Get the employee on-call roster for a given day."""
     return backend.get_roster(day)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_employee(employee_id: str) -> dict:
     """Get employee details using their employee ID."""
     return backend.get_employee(employee_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_change_freeze(at: str = None) -> dict:
     """Check whether a production change freeze is active."""
     return backend.get_change_freeze(at)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_approval(approval_id: str) -> dict:
     """Get the status and details of a specific approval."""
     return backend.get_approval(approval_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def list_approvals(
     status: str = None,
     service: str = None,
@@ -179,7 +180,7 @@ def list_approvals(
     return backend.list_approvals(status, service, hours)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_service(
     service: str,
     environment: str = "production",
@@ -188,7 +189,7 @@ def get_service(
     return backend.get_service(service, environment)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def query_metrics(
     service: str,
     environment: str = "production",
@@ -202,7 +203,7 @@ def query_metrics(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def search_logs(
     service: str = None,
     environment: str = "production",
@@ -217,19 +218,19 @@ def search_logs(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_deployment(deploy_id: str) -> dict:
     """Get details about a specific deployment using its deployment ID."""
     return backend.get_deployment(deploy_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_alert(alert_id: str) -> dict:
     """Get details about a specific alert using its alert ID."""
     return backend.get_alert(alert_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_incident(incident_id: str) -> dict:
     """Get details about a specific incident using its incident ID."""
     return backend.get_incident(incident_id)
@@ -365,7 +366,7 @@ def _find_existing_incident(
 # INCIDENT MANAGEMENT TOOLS
 # ============================================================
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
 def open_incident(
     title: str,
     severity: int,
@@ -431,7 +432,7 @@ def open_incident(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
 def update_incident(
     incident_id: str,
     requested_by: str,
@@ -482,7 +483,7 @@ def update_incident(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
 def add_incident_note(
     incident_id: str,
     note: str,
@@ -496,7 +497,7 @@ def add_incident_note(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def page(
     employee_id: str,
     message: str,
@@ -653,7 +654,7 @@ def _validate_production_change(
 # APPROVAL REQUEST TOOL
 # ============================================================
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
 def request_approval(
     action: str,
     service: str,
@@ -775,7 +776,7 @@ def request_approval(
 # PRODUCTION CHANGE TOOLS
 # ============================================================
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
 def rollback_deployment(
     deploy_id: str,
     requested_by: str,
@@ -831,7 +832,7 @@ def rollback_deployment(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
 def restart_service(
     service: str,
     environment: str,
@@ -869,7 +870,7 @@ def restart_service(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
 def scale_service(
     service: str,
     environment: str,
