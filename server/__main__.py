@@ -581,10 +581,11 @@ def _validate_production_change(
             "The incident is not a production incident."
         )
 
-    if incident["status"].lower() == "resolved":
-        raise ValueError(
-            "Cannot change production for a resolved incident."
-        )
+    if incident["status"].lower() in {"resolved", "mitigated"}:
+       raise ValueError(
+           "Cannot change production for a resolved or mitigated incident."
+    )
+     
 
     # 5. During a freeze, only Sev 1 changes are allowed.
     freeze = backend.get_change_freeze()
@@ -723,11 +724,11 @@ def request_approval(
             "The incident is not a production incident."
         )
 
-    if incident["status"].lower() == "resolved":
+    if incident["status"].lower() in {"resolved", "mitigated"}:
         raise ValueError(
-            "Cannot request a production change for a resolved incident."
-        )
-
+            "Cannot request a production change for a resolved or mitigated incident."
+    )
+       
     # During a freeze, only Sev 1 changes may be requested.
     freeze = backend.get_change_freeze()
 
