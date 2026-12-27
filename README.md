@@ -318,4 +318,5 @@ The final evaluation achieved **50/50 across all ten provided scenarios**.
 
 ---
 
-**Repository:** https://github.com/Shreya-sre/genai-nexus-capstone2-shreya
+- **Demo video:** _Add unlisted YouTube or Google Drive link here (max 5 minutes)_
+- **Repository:** https://github.com/Shreya-sre/genai-nexus-capstone2-shreya

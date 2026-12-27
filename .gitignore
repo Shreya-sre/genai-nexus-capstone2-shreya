@@ -6,12 +6,9 @@ __pycache__/
 # Environment variables and API keys
 .env
 
-# Generated operational data only
-data/work/
-data/__pycache__/
+# Veldra operational data (never commit)
+data/
 
 # Agent traces and logs
 traces/
 *.log
-
-data/veldra_ops_pack.zip

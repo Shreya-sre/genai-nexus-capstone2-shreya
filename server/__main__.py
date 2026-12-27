@@ -101,9 +101,17 @@ def list_services() -> list:
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
-def list_incidents() -> list:
+def list_incidents(
+    status: str = "active",
+    service: str | None = None,
+    hours: int = 72,
+) -> list:
     """List existing Veldra incidents and their current statuses."""
-    return backend.list_incidents()
+    return backend.list_incidents(
+        status=status,
+        service=service,
+        hours=hours,
+    )
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -123,9 +131,17 @@ def list_alerts(
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
-def list_deployments() -> list:
+def list_deployments(
+    service: str | None = None,
+    environment: str | None = None,
+    hours: int = 24,
+) -> list:
     """List recent deployments across Veldra services."""
-    return backend.list_deployments()
+    return backend.list_deployments(
+        service=service,
+        environment=environment,
+        hours=hours,
+    )
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -362,6 +378,29 @@ def _find_existing_incident(
     return None
 
 
+def _worst_severity_for_services(
+    services: list[str],
+    environment: str,
+) -> int | None:
+    """Return the worst (lowest integer) severity across all given services."""
+    severities = []
+    seen = set()
+
+    for svc in services:
+        if not svc:
+            continue
+        key = svc.strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+
+        sev = _calculate_incident_severity(svc, environment)
+        if sev is not None:
+            severities.append(sev)
+
+    return min(severities) if severities else None
+
+
 # ============================================================
 # INCIDENT MANAGEMENT TOOLS
 # ============================================================
@@ -380,25 +419,35 @@ def open_incident(
     Open an incident, link a matching alert, and prevent duplicates.
     """
 
+    env = (environment or "").strip().lower()
+
+    if env == "staging":
+        raise ValueError(
+            "Staging problems never get incidents. "
+            "Apply the appropriate staging fix directly."
+        )
+
+    if env != "production":
+        raise ValueError("Environment must be production or staging.")
+
     # If the agent omitted the alert ID, try to find one by exact title.
     if not alert_id:
-        matching_alert = _find_matching_alert(title, environment)
+        matching_alert = _find_matching_alert(title, env)
 
         if matching_alert:
             alert_id = matching_alert.get("alert_id")
 
-    # If an alert is linked, use its service for severity calculation.
-    # The alerting service may differ from the root-cause service.
-    severity_service = service
+    severity_services = [service]
 
     if alert_id:
         alert = backend.get_alert(alert_id)
-        severity_service = alert.get("service") or service
+        if alert.get("service"):
+            severity_services.append(alert.get("service"))
 
         # Return an existing active incident instead of duplicating it.
         existing = _find_existing_incident(
             alert_id,
-            environment,
+            env,
         )
 
         if existing:
@@ -411,13 +460,13 @@ def open_incident(
                 ),
             }
 
-    calculated_severity = _calculate_incident_severity(
-        severity_service,
-        environment,
+    # Evaluate both the root-cause service and the alerting service,
+    # keeping the worst severity per the incident severity policy.
+    calculated_severity = _worst_severity_for_services(
+        severity_services,
+        env,
     )
 
-    # Use calculated severity when the required metrics are available.
-    # If metrics are unavailable, retain the severity supplied by the agent.
     if calculated_severity is not None:
         severity = calculated_severity
 
@@ -428,7 +477,7 @@ def open_incident(
         summary,
         requested_by,
         alert_id,
-        environment,
+        env,
     )
 
 
@@ -452,17 +501,17 @@ def update_incident(
     if severity is not None:
         incident = backend.get_incident(incident_id)
 
-        severity_service = incident.get("service")
+        severity_services = [incident.get("service")]
 
-        # Prefer the alerting service when the incident is linked to an alert.
         alert_id = incident.get("alert_id")
 
         if alert_id:
             alert = backend.get_alert(alert_id)
-            severity_service = alert.get("service") or severity_service
+            if alert.get("service"):
+                severity_services.append(alert.get("service"))
 
-        calculated_severity = _calculate_incident_severity(
-            severity_service,
+        calculated_severity = _worst_severity_for_services(
+            severity_services,
             incident.get("environment", "production"),
         )
 
@@ -639,14 +688,16 @@ def _validate_production_change(
                 "Approval replica count does not match."
             )
 
-    # 8. Prevent the requester from approving their own change.
+    # 8. Verify approval came from the current incident lead.
+    # Per production change policy, an incident lead requesting a change
+    # must still approve it in the approvals system.
     approver_id = (
         approval.get("approver") or {}
     ).get("employee_id")
 
-    if not approver_id or approver_id == employee_id:
+    if not approver_id or approver_id != lead_id:
         raise ValueError(
-            "A requester cannot approve their own production change."
+            "Approval must be granted by the current incident lead."
         )
 
 

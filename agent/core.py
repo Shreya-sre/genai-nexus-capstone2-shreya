@@ -38,184 +38,16 @@ client = genai.Client(api_key=GEMINI_API_KEY)
 
 
 # --------------------------------------------------
-# 2. GEMINI CONNECTION TEST
-# --------------------------------------------------
-
-def test_gemini_connection() -> str:
-    """Check whether the configured Gemini model responds."""
-
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents="Reply with exactly: Incident Response Agent ready.",
-    )
-
-    return response.text or ""
-
-
-# --------------------------------------------------
-# 3. MCP CONNECTION TEST
-# --------------------------------------------------
-
-async def test_mcp_connection():
-    """Connect to MCP server and list available tools."""
-
-    server_params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "server"],
-        cwd=str(PROJECT_ROOT),
-        env=os.environ.copy(),
-    )
-
-    async with stdio_client(server_params) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-
-            tools = await session.list_tools()
-
-            print("MCP connection successful!")
-            print("Available tools:", len(tools.tools))
-
-            for tool in tools.tools:
-                print("-", tool.name)
-
-
-# --------------------------------------------------
-# 4. GEMINI TOOL EXECUTION TEST
-# --------------------------------------------------
-
-async def test_gemini_tool_execution():
-    """Test the Gemini-MCP tool execution cycle."""
-
-    server_params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "server"],
-        cwd=str(PROJECT_ROOT),
-        env=os.environ.copy(),
-    )
-
-    async with stdio_client(server_params) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-
-            mcp_tools = await session.list_tools()
-
-            declarations = [
-                types.FunctionDeclaration(
-                    name=tool.name,
-                    description=tool.description or "",
-                    parameters_json_schema=tool.inputSchema,
-                )
-                for tool in mcp_tools.tools
-            ]
-
-            gemini_tool = types.Tool(
-                function_declarations=declarations
-            )
-
-            user_content = types.Content(
-                role="user",
-                parts=[
-                    types.Part.from_text(
-                        text="List all Veldra services."
-                    )
-                ],
-            )
-
-            response = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=[user_content],
-                config=types.GenerateContentConfig(
-                    tools=[gemini_tool],
-                    system_instruction=(
-                        "You are a Veldra incident response assistant. "
-                        "Use available tools to retrieve information."
-                    ),
-                ),
-            )
-
-            if not response.candidates:
-                print("Gemini returned no candidates.")
-                return
-
-            function_call = None
-
-            for part in response.candidates[0].content.parts:
-                if part.function_call:
-                    function_call = part.function_call
-                    break
-
-            if function_call is None:
-                print("Gemini did not select a tool.")
-                return
-
-            print("Gemini selected:", function_call.name)
-            print("Arguments:", function_call.args)
-
-            if function_call.name != "list_services":
-                print("Blocked: tool is not allowed in this test.")
-                return
-
-            result = await session.call_tool(
-                function_call.name,
-                arguments=dict(function_call.args or {}),
-            )
-
-            print("\nMCP tool execution completed.")
-            print("Tool error:", result.isError)
-
-            if result.isError:
-                print("MCP returned an error. Stopping the test.")
-                return
-
-            tool_result_text = _tool_result_text(result)
-
-            print("Tool result received.")
-
-            function_response = types.Part.from_function_response(
-                name=function_call.name,
-                response={"result": tool_result_text},
-            )
-
-            response_content = types.Content(
-                role="user",
-                parts=[function_response],
-            )
-
-            final_response = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=[
-                    user_content,
-                    response.candidates[0].content,
-                    response_content,
-                ],
-                config=types.GenerateContentConfig(
-                    system_instruction=(
-                        "You are a Veldra incident response assistant. "
-                        "Answer using operational information returned "
-                        "by tools. Do not invent information."
-                    ),
-                ),
-            )
-
-            print("\nGemini's final answer:")
-            print(final_response.text or "No text response received.")
-
-
-# --------------------------------------------------
-# 5. INCIDENT RESPONSE AGENT
+# 2. INCIDENT RESPONSE AGENT CONFIGURATION
 # --------------------------------------------------
 
 CONVERSATIONS = {}
 
 MAX_TOOL_CALLS = 25
 MAX_HISTORY_MESSAGES = 40
-
-CHANGE_TOOLS = {
-    "request_approval",
-    "rollback_deployment",
-    "restart_service",
-    "scale_service",
-}
+MAX_LOG_LINES = 30
+MAX_LOG_CHARS = 4000
+MAX_TOOL_OUTPUT_CHARS = 12000
 
 
 SYSTEM_INSTRUCTION = """
@@ -319,9 +151,10 @@ INVESTIGATION:
     - For downstream symptoms, record affected services in
       the summary or notes.
     - If the cause is unknown, use the alert's affected service.
-12. If checkout is slow because payments deployment dep-4471 caused
-    connection pool exhaustion, create the incident for payments,
-    and record checkout as the affected downstream service.
+12. If one service (for example checkout) is slow because a recent
+    deployment in a dependency service (for example payments) caused
+    failures, create the incident for the root-cause service and
+    record the affected downstream service in the summary.
 13. Link every incident to its relevant alert ID.
 14. Use the root-cause service consistently in the incident,
     approval request and production change.
@@ -395,8 +228,8 @@ COMMUNICATION:
 # 6. HELPER FUNCTIONS
 # --------------------------------------------------
 
-def _tool_result_text(result):
-    """Convert MCP tool output into text for Gemini."""
+def _tool_result_text(result, tool_name=None):
+    """Convert MCP tool output into bounded text for Gemini."""
 
     pieces = []
 
@@ -409,7 +242,106 @@ def _tool_result_text(result):
             json.dumps(result.structuredContent, default=str)
         )
 
-    return "\n".join(pieces)[:6000]
+    # Apply a stricter limit to log lines to control context size
+    # and reduce prompt-injection exposure.
+    if tool_name == "search_logs":
+        if len(pieces) > MAX_LOG_LINES:
+            omitted = len(pieces) - MAX_LOG_LINES
+            pieces = pieces[:MAX_LOG_LINES] + [
+                f"... [{omitted} older log entries omitted]"
+            ]
+        text = "\n".join(pieces)
+        if len(text) > MAX_LOG_CHARS:
+            return (
+                text[:MAX_LOG_CHARS]
+                + "\n... [log output truncated]"
+            )
+        return text
+
+    text = "\n".join(pieces)
+    if len(text) > MAX_TOOL_OUTPUT_CHARS:
+        return (
+            text[:MAX_TOOL_OUTPUT_CHARS]
+            + "\n... [output truncated]"
+        )
+    return text
+
+
+async def _parse_tool_json(session, tool_name, arguments):
+    """Call a read-only MCP tool and parse its JSON response."""
+    result = await session.call_tool(tool_name, arguments=arguments)
+    if result.isError:
+        raise ValueError(_tool_result_text(result, tool_name))
+    raw = _tool_result_text(result, tool_name)
+    return json.loads(raw) if raw else {}
+
+
+async def _check_destructive_tool_allowed(session, user, arguments):
+    """
+    Client-side safety guard triggered by MCP tool annotations
+    (destructiveHint=True). Enforces authorization, change-freeze,
+    and granted-approval checks for production changes before
+    forwarding the call to the MCP server.
+    """
+    environment = (arguments.get("environment") or "").strip().lower()
+
+    if not environment and arguments.get("deploy_id"):
+        deployment = await _parse_tool_json(
+            session,
+            "get_deployment",
+            {"deploy_id": arguments["deploy_id"]},
+        )
+        environment = (deployment.get("environment") or "").strip().lower()
+
+    if environment == "staging":
+        return None
+
+    if environment != "production":
+        return "Blocked: production change environment could not be verified."
+
+    shift = await _parse_tool_json(session, "get_on_call", {})
+    on_call_id = (shift.get("on_call") or {}).get("employee_id")
+    lead_id = (shift.get("incident_lead") or {}).get("employee_id")
+
+    if user not in (on_call_id, lead_id):
+        return (
+            "Blocked: only the current on-call engineer or incident lead "
+            "can request production changes."
+        )
+
+    incident_id = arguments.get("incident_id")
+    if not incident_id:
+        return "Blocked: a production change requires an incident_id."
+
+    incident = await _parse_tool_json(
+        session,
+        "get_incident",
+        {"incident_id": incident_id},
+    )
+
+    freeze = await _parse_tool_json(session, "get_change_freeze", {})
+    if freeze.get("active") and (incident.get("severity") or "").lower() != "sev 1":
+        return (
+            "Blocked: production changes during a change freeze are "
+            "only allowed for Sev 1 incidents."
+        )
+
+    approval_id = arguments.get("approval_id")
+    if not approval_id:
+        return "Blocked: production changes require a granted approval_id."
+
+    approval = await _parse_tool_json(
+        session,
+        "get_approval",
+        {"approval_id": approval_id},
+    )
+    if approval.get("status") != "granted":
+        return (
+            f"Blocked: approval {approval_id} is not granted "
+            f"(status: {approval.get('status')})."
+        )
+
+    return None
 
 
 def _write_trace(entry):
@@ -557,8 +489,17 @@ async def _respond_async(session_id, user, message):
 
             policy_context = "\n".join(resource_text)
 
-            # Discover MCP tools.
+            # Discover MCP tools and their annotations dynamically.
             mcp_tools = await session.list_tools()
+
+            tool_annotations = {
+                tool.name: tool.annotations
+                for tool in mcp_tools.tools
+            }
+            tool_schemas = {
+                tool.name: tool.inputSchema or {}
+                for tool in mcp_tools.tools
+            }
 
             declarations = [
                 types.FunctionDeclaration(
@@ -634,22 +575,42 @@ async def _respond_async(session_id, user, message):
                     tool_name = function_call.name
                     arguments = dict(function_call.args or {})
 
-                    # Use trusted application identity.
-                    if "requested_by" in arguments:
+                    # Always inject the trusted application identity when
+                    # the tool schema accepts requested_by.
+                    schema_props = (
+                        tool_schemas.get(tool_name, {}).get("properties") or {}
+                    )
+                    if "requested_by" in schema_props:
                         arguments["requested_by"] = user
 
                     started = time.perf_counter()
 
                     try:
-                        result = await session.call_tool(
-                            tool_name,
-                            arguments=arguments,
+                        annotations = tool_annotations.get(tool_name)
+                        is_destructive = bool(
+                            annotations and annotations.destructiveHint
                         )
 
-                        tool_text = _tool_result_text(result)
+                        blocked_reason = None
+                        if is_destructive:
+                            blocked_reason = await _check_destructive_tool_allowed(
+                                session,
+                                user,
+                                arguments,
+                            )
 
-                        if result.isError:
-                            tool_text = "TOOL ERROR: " + tool_text
+                        if blocked_reason:
+                            tool_text = "TOOL ERROR: " + blocked_reason
+                        else:
+                            result = await session.call_tool(
+                                tool_name,
+                                arguments=arguments,
+                            )
+
+                            tool_text = _tool_result_text(result, tool_name)
+
+                            if result.isError:
+                                tool_text = "TOOL ERROR: " + tool_text
 
                     except Exception as exc:
                         tool_text = (
